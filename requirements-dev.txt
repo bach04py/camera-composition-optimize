@@ -1,0 +1,8 @@
+# Chạy kiểm thử trên máy không GPU:  pip install -r requirements-dev.txt && python -m pytest -q tests
+-r requirements.txt
+pytest
+torch
+torchvision
+opencv-python-headless
+pandas
+matplotlib

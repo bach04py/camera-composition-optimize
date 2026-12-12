@@ -1,0 +1,43 @@
+def line_points(sc, rgb_src):
+    # Trả danh sách chỉ số điểm 3D nằm dọc mỗi đường dò được trên ảnh gốc.
+    L = detect_lines(rgb_src)
+    H, W = sc['H'], sc['W_']; out = []
+    for i in range(len(L['w'])):
+        t = np.linspace(0, 1, N_SAMP)
+        xs = L['x1'][i] + t * (L['x2'][i] - L['x1'][i])
+        ys = L['y1'][i] + t * (L['y2'][i] - L['y1'][i])
+        u = np.clip((xs * W).astype(int), 0, W - 1); v = np.clip((ys * H).astype(int), 0, H - 1)
+        idx = np.unique(v * W + u)
+        if len(idx) >= MIN_PTS: out.append(idx)
+    return out
+
+def lines_at(sc, yaw, pitch, tx, roll):
+    # Khớp lại TẤT CẢ các đường trong khung mới MỘT LẦN, rồi bốn hàm đường cùng đọc kết quả đó.
+    # Gọi riêng cho từng hàm thì phải chiếu lại điểm 3D bốn lượt, mà đó mới là phần đắt.
+    LP = sc.get('LP') or []
+    if not LP: return None
+    R = rot(yaw, pitch, roll); H, W = sc['Ho'], sc['Wo']; segs = []
+    for idx in LP:
+        Q = (sc['Pf'][idx] - np.array([tx * sc['dmed'], 0, 0])) @ R
+        z = Q[:, 2]; m = z > 1e-4
+        if m.sum() < MIN_PTS: continue
+        uu = (sc['fx'] * Q[m, 0] / z[m] + sc['cxo']) / W
+        vv = (sc['fy'] * Q[m, 1] / z[m] + sc['cyo']) / H
+        ins = (uu >= -.05) & (uu <= 1.05) & (vv >= -.05) & (vv <= 1.05)
+        if ins.sum() < MIN_PTS: continue
+        pts = np.stack([uu[ins], vv[ins]], 1).astype(np.float32)
+        c = pts.mean(0); d = pts - c
+        dv = np.linalg.svd(d, full_matrices=False)[2][0]        # hướng chính
+        t = d @ dv; p1, p2 = c + t.min() * dv, c + t.max() * dv
+        ln = float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+        if ln > 1e-3: segs.append((p1[0], p1[1], p2[0], p2[1], ln))
+    return mk_L(segs) if segs else None
+
+def line_metrics(sc, yaw, pitch, tx, roll):
+    L = lines_at(sc, yaw, pitch, tx, roll)
+    if L is None: return {m: np.nan for m in LINE_MET}
+    return {m: LINE_PARTS[m](L)['full'] for m in LINE_MET}
+
+def m_ngang_at(sc, *a):                      # tên cũ, giữ cho code cũ còn chạy
+    return line_metrics(sc, *a)['ngang3']
+print('mang đường qua 3D ok — một lần khớp, bốn hàm cùng đọc')

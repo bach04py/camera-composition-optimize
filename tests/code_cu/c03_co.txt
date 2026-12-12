@@ -1,0 +1,195 @@
+MODE = 'smoke'   # 'smoke' | 'full'
+# Bấm số này mỗi lần SỬA LOGIC TÍNH TOÁN (không phải tham số). Vân tay cấu hình ở cell chạy
+# gồm cả chuỗi này, nên CSV cũ tự bị loại. Thiếu nó thì sửa code xong vẫn ra số cũ y nguyên.
+CODE_VER = '2026-11-24c-6kieu · bo hoitu, chuan hoa thang do nhanh gop'
+
+N_PER_GRP  = 1 if MODE == 'smoke' else 10      # ảnh mỗi lớp (7 lớp)     # ít ảnh hơn: số liệu đã có ở bảng trước,
+                                              # notebook này để LẤY ẢNH và dựng hình    # số ảnh MỖI KIỂU; 999 = lấy TRỌN tập test
+                                              # (khoảng 66 + 66 + 25). Đặt 40 để chạy nhanh hơn.
+CKPT_EVERY = 3 if MODE == 'smoke' else 10      # ghi CSV sau mỗi bấy nhiêu ảnh
+RESUME     = True                              # True = bỏ qua ảnh đã có trong CSV cũ
+
+# ---- bộ dữ liệu ----
+# CADB là bộ CHÍNH: tự tải được, và SAMPNet (thước đo độc lập) huấn luyện trên chính nó.
+# Ba bộ cắt ảnh chỉ bật khi đã Add Data sẵn trên Kaggle — chúng cho thêm cột IoU.
+# PICD: nhãn = tên thư mục. Ba kiểu có hàm cấu trúc tương ứng.
+# Ánh xạ chốt sau khi XEM ẢNH MẪU của cả 24 thư mục (24/11/2026), không suy từ tên viết tắt:
+#   SPECIAL_TRIANGLE là HÌNH tam giác (đầu hồi nhà, mái chữ A) -> KHÔNG phải hàm hội tụ.
+#   PERSPECTIVE mới là ba đường chụm về một điểm (ngõ phố, lòng giáo đường) -> hàm hội tụ.
+#   SHAPE_VERTI_AVERAGE là hai khối bằng nhau trái-phải -> đúng thứ m_balance đo.
+#   HORI2 chia ĐÔI khung, HORI3 đặt đường ở vạch 1/3 -> hai mốc ngược nhau, phải tách hai lớp.
+PICD_DIRS = {
+    'rot': ['POINT_1_ROT'],                              # chủ thể lệch, quanh giao điểm 1/3
+    'cen': ['POINT_SHAPE_CENT', 'SHAPE_VERTI_MID'],      # chủ thể giữa khung
+    'bal': ['SHAPE_VERTI_AVERAGE', 'POINT_MULTI_HORI'],  # hai khối cân nhau trái-phải
+    'ho3': ['HORI3'],                                    # đường ngang ở vạch 1/3
+    'ho2': ['HORI2'],                                    # đường ngang chia đôi khung
+    'dia': ['DIA'],                                      # một vật dài nằm chéo
+}
+# PERSPECTIVE bị LOẠI sau phép kiểm định 960 ảnh (24/11): hàm `hoitu` đạt AUC 0,524,
+# bản viết lại kiểu RANSAC đạt 0,520 — cả hai đều vô dụng. Nguyên nhân ở tầng khái niệm
+# chứ không phải tham số: trên ẢNH TĨNH, nan hoa xe đạp toả ra và dãy cột chạy hun hút
+# là cùng một hình học (nhiều đường qua một điểm). Tách chúng cần độ sâu, mà bước chấm
+# điểm chạy TRƯỚC khi dựng 3D. Giữ lại thì tốn 1/7 thời gian chạy cho một hàm đoán mò.
+# Rổ "khác": 14 lớp không có hàm cấu trúc nào đọc được. Bộ phân loại vẫn HỌC lớp này,
+# để lúc chạy thật nó trả lời được "ảnh này không thuộc kiểu nào tôi xử lý được"
+# thay vì bị ép đoán bừa rồi pipeline tối ưu sai hàm.
+PICD_OTHER = ['PERSPECTIVE', 'DENSE', 'DIFFUSE', 'PATTERN', 'SCATTER',
+              'LINE_VERTI2', 'LINE_VERTI3', 'LINE_VERTI_MANY',
+              'POINT_MULTI_DIA', 'POINT_MULTI_TRI', 'POINT_MULTI_VERTI',
+              'SHAPE_VERTI_ONESIDE', 'SPECIAL_C', 'SPECIAL_O', 'SPECIAL_S', 'SPECIAL_TRIANGLE']
+G_OTHER = 'kha'
+SEARCH_IN = ['/kaggle/input']
+IMG_EXT   = ('.jpg', '.jpeg', '.png', '.bmp', '.webp')
+# --- bộ phân loại kiểu bố cục: huấn luyện ngay trong notebook này, lưu lại dùng cho lần sau ---
+ROUTER_RETRAIN = False     # True = huấn luyện lại dù đã có file .pth
+SAVE_IMG   = True          # lưu ảnh của TỪNG nhánh, để dựng hình so sánh
+N_VIDU     = 4             # số ví dụ mỗi hình.
+                           # Đang BẬT: vòng huấn luyện trước chưa gieo hạt torch nên ra một bộ
+                           # phân loại 57%; file .pth cũ phải bị bỏ, không được nạp lại.
+N_ROUTER       = 320 if MODE == 'smoke' else 8000   # trần TỔNG; chia đều 8 lớp -> 1000 ảnh/lớp.
+# Lớp nhỏ nhất (DIA 432) lấy hết, rổ 'khác' 6.012 ảnh bị cắt còn 1000 để không át các lớp kia.
+ROUTER_EPOCHS  = 2 if MODE == 'smoke' else 10
+ROUTER_BATCH   = 32
+ROUTER_LR      = (1e-4, 1e-3)      # backbone, đầu phân loại
+ROUTER_SPLIT   = (0.8, 0.1, 0.1)   # train / val / test
+# Pipeline CHỈ chạy trên tập test của bộ phân loại. Nếu chạy trên ảnh nó đã học thì độ chính xác
+# định tuyến bị thổi lên, và nhánh "bộ phân loại" trông tốt hơn thực tế.
+CADB_URL = ('https://www.dropbox.com/scl/fi/fvlsnit7on6218szply4q/CADB_Dataset.zip'
+            '?rlkey=mwt9eftdhmnawomv44x4deliw&st=8fzb5vej&dl=1')
+
+# ---- nới khung trước khi dựng 3D ----
+# CHỈ là dụng cụ đo, KHÔNG thuộc pipeline đề xuất. Uchida nới +256px mỗi bên trên ảnh cạnh dài
+# 512 bằng generative fill rồi mới ước lượng độ sâu, nên mọi góc của họ gần như không có lỗ và
+# nhánh "đứng yên" không còn lợi thế không-bị-vá. Bật cờ này để so công bằng và để số của ta
+# đặt được cạnh Bảng 2 của họ. Tắt nó đi thì ta đo đúng thứ hệ thống thật sẽ dựng ra.
+OUTPAINT     = True
+OUTPAINT_PAD = 0.5        # phần thêm mỗi bên, tính theo cạnh dài — đúng tỉ lệ 256/512 của Uchida
+OUTPAINT_ID  = 'stabilityai/stable-diffusion-2-inpainting'
+FAKE_MAX     = 0.25       # trần pixel bịa được phép lọt vào khung — tương đương phạt L_mask (λ=10)
+# Uchida phạt mềm, ta cắt cứng vì dễ mô tả trong luận văn hơn và không phải chỉnh trọng số.
+# Nhưng cắt quá chặt thì mọi nhánh đều bị dồn vào sát trần và thí nghiệm hoá ra chỉ đo
+# "ai tới sát tường 15% trước". Smoke 21/11 cho thấy các nhánh dừng ở 11–18%, nên để 25%
+# lấy chỗ thở. Cột `pixel bịa` trong bảng cho biết trần có bó hay không.
+
+# ---- thước đo độc lập (không nhánh nào tối ưu chúng) ----
+USE_SAMPNET = False       # TẮT 21/11: checkpoint phát hành lệch tên khoá với repo, đã tốn 3 lượt.
+                          # NIMA + IoU đã là hai trục độc lập. Code dựng vẫn giữ, bật lại nếu còn thời gian.
+USE_NIMA    = True        # dự phòng qua pyiqa, một dòng, gần như không thể hỏng
+# Thêm trục độc lập. Uchida dùng VEN + SAMPNet + TANet; SAMPNet lệch tên khoá, TANet thì repo
+# chỉ phát hành dataset chứ không thấy trọng số. Hai mô hình dưới đây cũng học trên AVA như
+# NIMA nên KHÔNG độc lập với nhau — chúng chỉ cho biết ba mô hình thẩm mỹ có đồng thuận không.
+EXTRA_IQA   = {'topiq': 'topiq_iaa', 'laion': 'laion_aes'}
+USE_TANET   = True        # thử dựng TANet; hỏng thì bỏ qua, không chặn lần chạy
+TANET_REPO  = 'https://github.com/woshidandan/TANet'
+SAMPNET_REPO = 'https://github.com/bcmi/Image-Composition-Assessment-Dataset-CADB.git'
+SAMPNET_GDRIVE = '1sIcYr5cQGbxm--tCGaASmN0xtE_r-QUg'
+
+# ---- miền tìm góc: giữ nguyên các vòng trước để so được ----
+YAW_MAX, PITCH_MAX, TX_MAX, ROLL_MAX = 12.0, 8.0, 0.15, 6.0   # roll MỚI: cho nhóm đường ngang
+# dò đường — lấy nguyên tham số của thesis_ba_kieu_duong để số liệu nối được với vòng trước
+LINE_SIDE, MIN_LEN_FRAC, HOUGH_THR, MAX_GAP_FRAC = 512, 0.18, 50, 0.02
+MERGE_ANG, MERGE_RHO, MAX_LINES = 5.0, 0.030, 40
+SIG_TILT, SIG_POS = 10.0, 0.12
+N_SAMP, MIN_PTS = 24, 6        # điểm lấy mẫu dọc mỗi đoạn · số điểm tối thiểu để giữ một đường
+GRID         = (5, 3) if MODE == 'smoke' else (9, 5)
+COBYLA_ITERS = 15 if MODE == 'smoke' else 35
+KEEP_MIN, LAMBDA_KEEP = 0.70, 5.0
+HOLE_MAX     = 0.15
+
+# ---- bước 4–5 ----
+N_TOP      = 5
+GAP        = 0.05        # "đạt bố cục" = trong vòng GAP so với góc tốt nhất của chính ảnh đó
+MIN_SEP    = 0.08        # HẠ TỪ 0,12: bể của kiểu thirds trước đây chỉ còn 1 góc ở 8/10 ảnh
+USE_DIST_GATE = True     # lọc theo KHOẢNG CÁCH trọng tâm thay vì điểm đã bão hoà — xem cell bước 4
+DIST_GAP   = 0.04        # đơn vị: toạ độ ảnh chuẩn hoá [0,1]
+N_RERANK_SEEDS = 20
+# Thang nới (nhân dải, nhân MIN_SEP). Lần chạy 21/11: bể = 1 ở 4/5 ảnh vì hai bộ lọc
+# đánh nhau — dải giữ các góc sát đỉnh, MIN_SEP lại loại đúng các góc sát nhau đó.
+# Vòng 2 (21/11, 15h): nới dải mạnh hơn nhưng GIỮ MIN_SEP. Hạ MIN_SEP xuống 0,02 (≈0,24° yaw)
+# chỉ tạo ra bể gồm một góc và bản sao của nó, không phải lựa chọn thật.
+POOL_LADDER   = [(1.0, 1.0), (2.0, 1.0), (4.0, 1.0), (8.0, 1.0), (8.0, 0.625)]
+MIN_SEP_FLOOR = 0.05     # sàn cứng: dưới mức này hai góc không còn là hai khung khác nhau
+# Loại góc "đứng yên" khỏi bể. Ảnh gốc là ảnh DUY NHẤT không qua cv2.inpaint, nên VEN/NIMA
+# luôn ưu ái nó vì không có vết vá — để nó trong bể thì bước 5 biến thành "chọn ảnh chưa vá".
+# Nhánh `ảnh gốc` đã đo phương án đứng yên riêng rồi, không cần đếm lần hai.
+POOL_DROP_STILL = True
+
+CAP_SIDE, SEARCH_SIDE, SPLAT_RADIUS = 384, 256, 1
+METRIC_SIDE  = 256
+SIG_THIRDS, W_SR, COMP_THR, COMP_MIN = 0.12, 0.5, 0.40, 0.10
+SIG_CENTER = 0.12              # cùng thang với SIG_THIRDS: hai hàm chỉ khác đích ngắm
+# --- tham số ba hàm đường kẻ mới (đặt theo mô tả ở deck 13/11) ---
+SIG_CORNER = 0.22     # đầu mút đường chéo cách góc khung bao xa thì còn tính là "chạm góc"
+SIG_CONV   = 0.09     # sai số khớp điểm hội tụ, tính theo cạnh khung
+SIG_VP     = 0.25     # điểm hội tụ ra ngoài khung bao xa thì bị phạt hết
+MIN_LINES_TRI = 3     # dưới ba đường thì không xét hội tụ
+SPREAD_REF = 0.25     # mức tản hướng tối thiểu để coi là có giao điểm thật (0 = song song)
+SAL_MODEL, MOGE_ID, SEED = 'u2net', 'Ruicheng/moge-vitl', 0
+
+GROUPS   = ['rot', 'cen', 'bal', 'ho3', 'ho2', 'dia']
+GROUP_VI = {'rot': 'lệch tâm', 'cen': 'cân tâm', 'bal': 'cân bằng', 'ho3': 'ngang 1/3',
+            'ho2': 'ngang giữa', 'dia': 'đường chéo',
+            'kha': 'khác', 'all': 'không phân loại'}
+GROUP_METRICS = {'rot': ['thirds'], 'cen': ['center'], 'bal': ['balance'],
+                 'ho3': ['ngang3'], 'ho2': ['ngang2'], 'dia': ['diagonal']}
+# AUC trên 960 ảnh PICD (24/11): thirds 0,908 · ngang3 0,872 · ngang2 0,818 · center 0,806
+#                                 diagonal 0,758 · balance 0,664 (YẾU) · hoitu 0,524 (ĐÃ BỎ)
+# `balance` qua ngưỡng sát nút và xếp POINT_MULTI_TRI (0,609) trên chính lớp của nó
+# (POINT_MULTI_HORI 0,593): nó đang đo "có nhiều chủ thể" hơn là "cân trái phải".
+# Giữ lại nhưng PHẢI ghi AUC 0,664 cạnh mọi kết luận về nhóm này.
+# `center` đo THẲNG khoảng cách trọng tâm saliency tới tâm khung. Hàm cũ là trung bình
+# balance + symmetry, đo cân bằng khối lượng trái phải và đối xứng gương — hai chủ thể
+# nằm sát hai mép cũng đạt điểm cao mà ảnh không hề cân tâm.
+# chỉ số trục: 0 yaw · 1 pitch · 2 tx · 3 roll
+# `hor` phải có ROLL: pitch không làm nghiêng đường ngang, chỉ roll làm được.
+# `all` (không phân loại) không biết trục nào quan trọng nên phải quét cả ba — nhiều tự do hơn
+# nhưng mục tiêu mờ hơn; đó đúng là cái giá của việc không nhận diện kiểu.
+# `center` cần dời chủ thể theo CẢ hai chiều nên dùng yaw + pitch như thirds.
+# Hàm cũ dùng yaw + tx (cả hai đều là chiều ngang) vì balance/symmetry chỉ đo trái–phải.
+# chỉ số trục: 0 yaw · 1 pitch · 2 tx · 3 roll
+#   rot/cen/tri  yaw+pitch : dời chủ thể, hoặc dời điểm hội tụ, theo cả hai chiều
+#   bal          yaw+tx    : cân bằng chỉ đo trái-phải nên hai trục ngang là đủ
+#   ho3/ho2      roll+pitch: ROLL làm thẳng đường, PITCH đặt đường lên vạch
+#   dia          yaw+roll  : ROLL đổi độ nghiêng về 45 độ (phần cổng, nhân vào điểm cuối),
+#                            YAW kéo đầu mút về góc khung. Deck 13/11 ghi yaw+tx, nhưng tx
+#                            KHÔNG đổi được độ nghiêng mà độ nghiêng mới là phần quyết định.
+ACTIVE_G = {'rot': (0, 1), 'cen': (0, 1), 'bal': (0, 2), 'ho3': (3, 1), 'ho2': (3, 1),
+            'dia': (0, 3), 'all': (0, 1, 2), 'all2': (0, 1)}
+# 'all2' = hàm gộp NHƯNG đi đúng hai trục của kiểu thật. Có nó mới tách được hai hiệu ứng:
+#   nhãn thật  so với all2  -> thuần tác dụng của việc chọn ĐÚNG HÀM
+#   all2       so với all   -> thuần tác dụng của việc chọn ĐÚNG TRỤC
+# Thiếu nó thì hai thứ triệt tiêu nhau và dòng "giá trị của bước 2" không đọc được.
+# 8 độ đo. `symmetry` được TÍNH và lưu nhưng KHÔNG có nhóm nào dùng, vì PICD không có
+# lớp nào gán là đối xứng. Giữ lại để cell kiểm định còn đo được nó trên 24 thư mục.
+TYPES    = ['thirds', 'center', 'balance', 'ngang3', 'ngang2', 'diagonal']
+ALL_MET  = TYPES + ['hoitu', 'symmetry']                 # hoitu vẫn TÍNH và lưu, chỉ không dùng
+LINE_MET = ['ngang3', 'ngang2', 'diagonal', 'hoitu']     # đọc đường kẻ, phải khớp lại mỗi góc
+POS_MET  = ['thirds', 'center', 'balance', 'symmetry']   # đọc vị trí chủ thể, mang theo 3D
+
+# Bước 2 dùng QUY TẮC TRỌNG TÂM, không dùng bộ phân loại F.
+# F đã được đánh giá riêng ở thesis_ven_phanloai (oracle ≈ F, p = 0,5); kéo nó vào benchmark này
+# chỉ thêm một nguồn nhiễu và tốn thêm một giờ GPU cho DeepGaze + KU-PCP.
+RULE_THIRDS_D = 0.14      # trọng tâm cách điểm 1/3 dưới ngưỡng này -> nhóm lệch tâm
+                          # (luật tay CŨ, giữ làm một nhánh đối chứng; nó không bao giờ ra 'hor')
+
+VEN_PATH  = None
+VEN_GLOBS = ['/kaggle/input/**/EvaluationNet.pth.tar', '/kaggle/input/**/*VGG*.pth.tar*',
+             '/kaggle/input/**/*ven*.pth.tar*', '/kaggle/input/**/*VEN*.pth*',
+             '/kaggle/input/**/best-*.pth.tar*', '/kaggle/working/ven/**/*.pth.tar*']
+VEN_MIN_MB = 50
+VEN_GDRIVE_ID = '1IXBtvwn8fMCmDRczQExIR3ZSDhinoqbi'
+
+import os
+WORK = '/kaggle/working' if os.path.isdir('/kaggle/working') else '.'
+OUT_DIR = f'{WORK}/ket_qua_cuoi'; os.makedirs(OUT_DIR, exist_ok=True)
+ROUTER_CKPT = f'{OUT_DIR}/router_picd_{MODE}.pt'   # tên có MODE: bộ huấn luyện ở smoke
+                                                   # (300 ảnh/2 epoch) KHÔNG được dùng cho full
+# tên file mang theo chế độ dựng ảnh: hai chế độ KHÔNG được trộn vào cùng một CSV
+CSV_RES = f'{OUT_DIR}/ket_qua_{MODE}.csv'
+IMG_DIR = f'{OUT_DIR}/anh'; os.makedirs(IMG_DIR, exist_ok=True)
+FIG_DIR = f'{OUT_DIR}/hinh'; os.makedirs(FIG_DIR, exist_ok=True)
+print(MODE, '·', N_PER_GRP, 'ảnh/kiểu · checkpoint mỗi', CKPT_EVERY)
+
+# ---- như các lượt luận văn: nới khung rồi dựng đám mây điểm; viền vá TELEA ----
+OUTPAINT = True

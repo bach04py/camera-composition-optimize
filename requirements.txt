@@ -1,0 +1,5 @@
+# Cài trong notebook (Kaggle/Colab đã có sẵn torch, torchvision, numpy, opencv, pandas, matplotlib — không cài lại).
+scipy==1.15.3     # GHIM: từ scipy 1.16, COBYLA đổi sang bản PRIMA -> góc chọn ra khác, kết quả cũ không tái lập được
+onnxruntime       # U2Net (saliency)
+gdown             # tải checkpoint VEN khi không có sẵn
+moge @ git+https://github.com/microsoft/MoGe.git

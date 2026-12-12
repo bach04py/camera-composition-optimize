@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bocuc"
+version = "1.2.0"
+description = "Gợi ý góc chụp theo kiểu bố cục từ một ảnh RGB (luận văn) — thư viện dùng chung cho các thí nghiệm"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["bocuc*"]
+
+[tool.setuptools.package-data]
+bocuc = ["ngoai/*.py"]

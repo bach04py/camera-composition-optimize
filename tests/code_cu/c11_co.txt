@@ -1,0 +1,187 @@
+def make_scene(rgb, maps_, P, mask, Kk, side, pad=(0, 0)):
+    # rgb/P/maps_ nằm trên canvas ĐÃ NỚI. Khung ảnh ra vẫn là khung gốc (vùng giữa canvas),
+    # nên đám mây điểm có nội dung ngoài khung còn độ đo bố cục vẫn tính trên đúng khung cũ.
+    H0, W0 = rgb.shape[:2]
+    fx, fy, cx, cy = Kk[0, 0] * W0, Kk[1, 1] * H0, Kk[0, 2] * W0, Kk[1, 2] * H0
+    P = P.copy(); good = mask & np.isfinite(P).all(-1) & (P[..., 2] > 1e-4)
+    zfar = 2.0 * np.percentile(P[good][:, 2], 99) if good.any() else 10.0
+    vv, uu = np.mgrid[0:H0, 0:W0].astype(np.float32)
+    ray = np.stack([(uu + 0.5 - cx) / fx, (vv + 0.5 - cy) / fy, np.ones_like(uu)], -1); P[~good] = ray[~good] * zfar
+    s = side / max(H0, W0)
+    if abs(s - 1) > 1e-6:
+        W, H = max(8, round(W0 * s)), max(8, round(H0 * s))
+        rgb = cv2.resize(rgb, (W, H), interpolation=cv2.INTER_AREA)
+        maps_ = [cv2.resize(m, (W, H), interpolation=cv2.INTER_AREA) for m in maps_]
+        P = np.stack([cv2.resize(P[..., i], (W, H), interpolation=cv2.INTER_NEAREST) for i in range(3)], -1)
+    H, W = rgb.shape[:2]
+    sc_ = 1.0 if abs(s - 1) <= 1e-6 else s
+    px, py = int(round(pad[0] * sc_)), int(round(pad[1] * sc_))
+    Wo, Ho = max(8, W - 2 * px), max(8, H - 2 * py)      # khung ra = vùng ảnh gốc giữa canvas
+    cx, cy = Kk[0, 2] * W, Kk[1, 2] * H
+    return dict(rgb=rgb, U=maps_[0].astype(np.float32), W=maps_[1].astype(np.float32),
+                F=(maps_[2] if len(maps_) > 2 else np.zeros((H, W), np.float32)).astype(np.float32),
+                Pf=P.reshape(-1, 3), H=H, W_=W, Ho=Ho, Wo=Wo, px=px, py=py,
+                # mốc cho `keep`: tổng saliency TRONG KHUNG GỐC, không tính phần viền bịa
+                Usum0=float(maps_[0][py:py + Ho, px:px + Wo].sum()),
+                fx=Kk[0, 0] * W, fy=Kk[1, 1] * H, cx=cx, cy=cy, cxo=cx - px, cyo=cy - py,
+                dmed=float(np.median(P[..., 2])))
+def rot(yaw, pitch, roll=0.0):
+    a, b, c = np.deg2rad(yaw), np.deg2rad(pitch), np.deg2rad(roll)
+    R = (np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+         @ np.array([[1, 0, 0], [0, np.cos(b), -np.sin(b)], [0, np.sin(b), np.cos(b)]]))
+    if c == 0.0: return R                      # roll = 0 -> trùng khít code cũ
+    return R @ np.array([[np.cos(c), -np.sin(c), 0], [np.sin(c), np.cos(c), 0], [0, 0, 1]])
+OFFS = [(dx, dy) for dy in range(-SPLAT_RADIUS, SPLAT_RADIUS + 1) for dx in range(-SPLAT_RADIUS, SPLAT_RADIUS + 1)]
+def reproject(sc, yaw, pitch, tx, roll=0.0):
+    H, W = sc['Ho'], sc['Wo']                      # khung RA (ảnh gốc), không phải canvas đã nới
+    Q = (sc['Pf'] - np.array([tx * sc['dmed'], 0, 0])) @ rot(yaw, pitch, roll); z = Q[:, 2]; ok = z > 1e-4
+    idx = np.nonzero(ok)[0]; z = z[ok]
+    u0 = np.round(sc['fx'] * Q[ok, 0] / z + sc['cxo'] - 0.5).astype(np.int64)
+    v0 = np.round(sc['fy'] * Q[ok, 1] / z + sc['cyo'] - 0.5).astype(np.int64)
+    L, Z, I = [], [], []
+    for dx, dy in OFFS:
+        ui, vi = u0 + dx, v0 + dy; m = (ui >= 0) & (ui < W) & (vi >= 0) & (vi < H)
+        L.append(vi[m] * W + ui[m]); Z.append(z[m] * (1.0 if dx == dy == 0 else 1.002)); I.append(idx[m])
+    L, Z, I = np.concatenate(L), np.concatenate(Z), np.concatenate(I)
+    o = np.lexsort((Z, L)); L, I = L[o], I[o]; first = np.ones(len(L), bool); first[1:] = L[1:] != L[:-1]
+    src = np.full(H * W, -1, np.int64); src[L[first]] = I[first]; return src.reshape(H, W)
+def carry(M, src): return np.where(src >= 0, M.reshape(-1)[np.maximum(src, 0)], 0.0).astype(np.float32)
+def render(sc, src, hole=(255, 0, 255)):
+    v = sc['rgb'].reshape(-1, 3)[np.maximum(src, 0)].copy(); v[src < 0] = hole; return v
+def to_params(x):
+    x = np.clip(np.asarray(x, float), -1, 1)
+    return x[0] * YAW_MAX, x[1] * PITCH_MAX, x[2] * TX_MAX, x[3] * ROLL_MAX
+def inpaint(img, src):
+    m = (src < 0).astype(np.uint8) * 255
+    return cv2.inpaint(np.ascontiguousarray(img), m, 3, cv2.INPAINT_TELEA) if m.any() else img
+
+def cover_box(sc, src):
+    # hộp bao chuẩn trục của vùng ảnh VÀO được dùng trong khung ra, chuẩn hoá [0,1]
+    # theo ẢNH GỐC (trừ pad đi), vì khung cắt chuẩn của bộ dữ liệu ở toạ độ ảnh gốc.
+    # Chỉ đếm pixel nguồn nằm TRONG ảnh thật. Cắt ngọn về [0,1] thì mọi góc chạm viền bịa
+    # đều ra hộp [0,0,1,1] và IoU bẹt hết — nó phải trả lời "khung này lấy phần nào của
+    # ẢNH GỐC", còn phần bịa đã có cột `pixel bịa` đo riêng.
+    s = src[src >= 0]
+    if s.size == 0: return None
+    ys, xs = np.divmod(s, sc['W_'])
+    m = (xs >= sc['px']) & (xs < sc['px'] + sc['Wo']) & (ys >= sc['py']) & (ys < sc['py'] + sc['Ho'])
+    if not m.any(): return None
+    xs, ys = xs[m] - sc['px'], ys[m] - sc['py']
+    return [xs.min() / sc['Wo'], ys.min() / sc['Ho'], (xs.max() + 1) / sc['Wo'], (ys.max() + 1) / sc['Ho']]
+def iou(a, b):
+    if a is None or b is None: return np.nan
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1]); ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    iw, ih = max(0., ix1 - ix0), max(0., iy1 - iy0); inter = iw * ih
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return float(inter / ua) if ua > 1e-9 else np.nan
+
+class View:
+    def __init__(self, sc): self.sc, self.cache, self.rw = sc, {}, {}
+    def key(self, x): return tuple(np.round(np.clip(np.asarray(x, float), -1, 1), 4))
+    def __call__(self, x, need_ven=False):
+        k = self.key(x); sc = self.sc
+        if k not in self.cache:
+            src = reproject(sc, *to_params(np.array(k))); Uv, Wv = carry(sc['U'], src), carry(sc['W'], src)
+            cen, _ = centroid(at_side(Uv))
+            self.cache[k] = dict(src=src, Uv=Uv, Wv=Wv, hole=float(np.mean(src < 0)),
+                                 fake=float(carry(sc['F'], src).mean()),
+                                 keep=float(Uv.sum() / (sc['Usum0'] + 1e-8)),
+                                 d3=float(np.min(np.linalg.norm(TP - cen, axis=1))),
+                                 **line_metrics(sc, *to_params(np.array(k))),
+                                 **{m: measure(m, Uv, Wv) for m in POS_MET})
+        c = self.cache[k]
+        if need_ven and k not in self.rw:
+            self.rw[k] = ven_score(inpaint(render(sc, c['src'], (0, 0, 0)), c['src']))
+        return dict(c, ven=self.rw.get(k, np.nan), _k=k)
+
+def full_x(z, g): x = np.zeros(4); x[list(ACTIVE_G[g])] = np.clip(z, -1, 1); return x
+def grid_points(g):
+    ax = ACTIVE_G[g]
+    if len(ax) == 2:
+        return [full_x(np.array([a, b]), g) for a in np.linspace(-1, 1, GRID[0])
+                for b in np.linspace(-1, 1, GRID[1])]
+    n = max(3, int(round((GRID[0] * GRID[1]) ** (1 / 3))))      # 3 trục -> lưới lập phương cùng cỡ
+    r = np.linspace(-1, 1, n)
+    return [full_x(np.array([a, b, c]), g) for a in r for b in r for c in r]
+# Thang đo của bảy hàm chênh nhau hai bậc (TB: center 0,412 · balance 0,426 nhưng
+# ngang3 0,085 · diagonal 0,045). Lấy mean thô cho nhánh GỘP thì nhánh ấy thực chất
+# chỉ tối ưu center + balance, còn ba hàm đường kẻ gần như không đóng góp. Baseline
+# yếu đi một cách GIẢ TẠO và mọi khoảng cách so với nó bị thổi phồng.
+# METRIC_SCALE chia mỗi hàm cho phân vị 90 của chính nó, đo trên ảnh PICD, nên nhánh
+# gộp thành trung bình thật sự. Nhánh MỘT hàm không bị ảnh hưởng: xếp hạng trong cùng
+# một hàm không đổi khi nhân hằng số.
+METRIC_SCALE = {m: 1.0 for m in ALL_MET}          # cell sau sẽ tính lại
+
+def gscore(c, g):
+    # 'all' = không phân loại -> trung bình mọi độ đo. Độ đo không đo được trả NaN (không phải 0),
+    # nên bỏ qua chứ không kéo trung bình xuống đáy.
+    if g in ('all', 'all2'):
+        v = [c[m] / METRIC_SCALE[m] for m in TYPES]     # chuẩn hoá TRƯỚC khi lấy trung bình
+    else:
+        v = [c[m] for m in GROUP_METRICS[g]]            # một hàm: không cần, thang không đổi
+    v = [x for x in v if np.isfinite(x)]
+    return float(np.mean(v)) if v else 0.0
+def feasible(c): return c['hole'] <= HOLE_MAX and c['keep'] >= KEEP_MIN and c['fake'] <= FAKE_MAX
+
+def search(view, g, f, need_ven):
+    best = {'obj': -1e18, 'x': np.zeros(4)}
+    def obj(z):
+        x = full_x(z, g); c = view(x, need_ven)
+        pen = LAMBDA_KEEP * max(0.0, KEEP_MIN - c['keep'])
+        # Trần pixel bịa phải chặn CẢ hai nhánh quét, không riêng bể. Thiếu dòng này thì
+        # nhánh Uchida được phép khoe 20% nội dung bịa trong khi nhánh đề xuất bị cắt ở 15%.
+        viol = max(0.0, c['hole'] - HOLE_MAX) + max(0.0, c['fake'] - FAKE_MAX)
+        val = (-1e6 - 100.0 * viol - pen) if viol > 0 else f(c) - pen
+        if val > best['obj']: best.update(obj=val, x=x.copy())
+        return val
+    for x in grid_points(g): obj(x[list(ACTIVE_G[g])])
+    cons = [{'type': 'ineq', 'fun': (lambda z, i=i: 1 - abs(z[i]))} for i in range(len(ACTIVE_G[g]))]
+    minimize(lambda z: -obj(z), best['x'][list(ACTIVE_G[g])], method='COBYLA', constraints=cons,
+             options={'rhobeg': 0.25, 'maxiter': COBYLA_ITERS})
+    return best['x']
+
+def collect_pool(view, g, x_best):
+    # Lọc "đạt bố cục". Nhóm lệch tâm dùng KHOẢNG CÁCH tới điểm 1/3 (không bão hoà);
+    # nhóm cân tâm vẫn dùng điểm vì balance/symmetry không chạm trần như thirds.
+    # Dải cố định làm bể sập về 1: COBYLA hội tụ nên các góc lọt dải đều chụm quanh đỉnh,
+    # rồi MIN_SEP loại hết. Nên nới dần theo POOL_LADDER tới khi bể có ≥ 2 góc.
+    # Trần cứng: không bao giờ nhận góc có bố cục TỆ HƠN chính ảnh gốc.
+    ax = list(ACTIVE_G[g])
+    use_d = USE_DIST_GATE and g == 'off'
+    q_of = (lambda c: c['d3']) if use_d else (lambda c: gscore(c, g))
+    ref, cap = q_of(view(x_best)), q_of(view(np.zeros(4)))
+    cap = max(cap, ref) if use_d else min(cap, ref)       # x_best luôn phải lọt trần
+    base = DIST_GAP if use_d else GAP
+
+    feas = []
+    for k, c in list(view.cache.items()):
+        if not feasible(c): continue
+        q = q_of(c)
+        if (q > cap + 1e-9) if use_d else (q < cap - 1e-9): continue
+        feas.append(((-q) if use_d else q, q, np.array(k, float)))
+    feas.sort(key=lambda z: -z[0])
+
+    sel, rung, zero = [], len(POOL_LADDER) - 1, np.zeros(4)
+    for r, (bm, sm) in enumerate(POOL_LADDER):
+        band, sep, cur = base * bm, max(MIN_SEP * sm, MIN_SEP_FLOOR), []
+        for v, q, x in feas:
+            if (q > ref + band) if use_d else (q < ref - band): continue
+            # cùng một luật cách nhau áp cho cả góc "đứng yên": một đề xuất phải khác hẳn
+            # việc không làm gì, nếu không thì nó chỉ là ảnh gốc chưa bị vá lỗ.
+            if POOL_DROP_STILL and np.linalg.norm((x - zero)[ax]) < sep: continue
+            if all(np.linalg.norm((x - y)[ax]) >= sep for _, y in cur): cur.append((v, x))
+            if len(cur) >= N_TOP: break
+        if len(cur) > len(sel): sel, rung = cur, r
+        if len(sel) >= 2: break
+    return (sel or [(0.0, np.asarray(x_best, float))]), rung
+
+def rerank(view, pool, how, rs=None):
+    xs = [x for _, x in pool]
+    if how == 'rand':
+        if len(xs) == 1: return xs[0]
+        picks = [xs[rs.randint(len(xs))] for _ in range(N_RERANK_SEEDS)]
+        v = [view(x, True)['ven'] for x in picks]
+        return picks[int(np.argsort(v)[len(v) // 2])]
+    v = [view(x, True)['ven'] for x in xs]
+    return xs[int(np.argmax(v))]
+print('ok')

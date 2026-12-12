@@ -1,0 +1,45 @@
+# ---- nới khung: một lần cho mỗi ảnh, TRƯỚC khi ước lượng độ sâu, đúng thứ tự của Uchida ----
+OP = None
+if OUTPAINT:
+    try:
+        from PIL import Image as _PIL
+        try: from diffusers import StableDiffusionInpaintPipeline as _SDI
+        except ImportError: pip('diffusers'); from diffusers import StableDiffusionInpaintPipeline as _SDI
+        OP = _SDI.from_pretrained(OUTPAINT_ID, safety_checker=None, requires_safety_checker=False,
+                                  torch_dtype=torch.float16 if DEVICE == 'cuda' else torch.float32).to(DEVICE)
+        OP.set_progress_bar_config(disable=True)
+        print('nới khung bằng', OUTPAINT_ID)
+    except Exception as e:
+        OP = None
+        print('SD inpainting hỏng →', repr(e)[:200])
+        print('  → lùi về cv2.INPAINT_TELEA: viền bịa xấu hơn nhưng XẤU ĐỀU cho mọi nhánh,')
+        print('    nên vẫn đạt mục đích công bằng; phải ghi rõ trong báo cáo.')
+
+def extend(rgb, seed=0):
+    # Trả về (ảnh đã nới, mặt nạ pixel bịa, pad_x, pad_y). OUTPAINT=False → không đổi gì.
+    # `seed` bắt buộc: SD sinh viền khác nhau mỗi lần gọi, mà viền đổi thì độ sâu đổi và
+    # cả năm nhánh đổi theo. Gieo theo ID ảnh để chạy lại ra đúng số cũ, và để RESUME
+    # giữa chừng không sinh ra canvas khác với lượt trước.
+    H0, W0 = rgb.shape[:2]
+    if not OUTPAINT: return rgb, np.zeros((H0, W0), np.float32), 0, 0
+    p = int(round(OUTPAINT_PAD * max(H0, W0)))
+    cv = np.zeros((H0 + 2 * p, W0 + 2 * p, 3), np.uint8); cv[p:p + H0, p:p + W0] = rgb
+    fk = np.ones(cv.shape[:2], np.float32); fk[p:p + H0, p:p + W0] = 0.0
+    m8 = (fk > 0.5).astype(np.uint8) * 255          # mặt nạ để SD vẽ: đúng viền, không nới lỏng
+    # Mặt nạ để ĐẾM thì chừa 2px: thu nhỏ canvas, splat bán kính 1 và làm tròn pad khiến
+    # khung đứng yên vẫn dính ~3% viền dù đúng ra phải bằng 0. Sai số này là của phép dựng,
+    # không phải nội dung bịa thật, nên không tính vào `fake`.
+    fk[max(0, p - 2):p + H0 + 2, max(0, p - 2):p + W0 + 2] = 0.0
+    if OP is None:
+        cv = cv2.inpaint(cv, m8, 7, cv2.INPAINT_TELEA)
+    else:
+        Hc, Wc = cv.shape[:2]; s = 512 / max(Hc, Wc)
+        hh, ww = max(64, int(round(Hc * s / 8)) * 8), max(64, int(round(Wc * s / 8)) * 8)
+        out = OP(prompt='', guidance_scale=1.0, num_inference_steps=20,
+                 generator=torch.Generator(device=DEVICE).manual_seed(int(seed)),
+                 image=_PIL.fromarray(cv2.resize(cv, (ww, hh), interpolation=cv2.INTER_AREA)),
+                 mask_image=_PIL.fromarray(cv2.resize(m8, (ww, hh), interpolation=cv2.INTER_NEAREST))).images[0]
+        ex = cv2.resize(np.array(out), (Wc, Hc), interpolation=cv2.INTER_CUBIC)
+        cv = np.where(fk[..., None] > 0.5, ex, cv).astype(np.uint8)
+    return cv, fk, p, p
+print('saliency + MoGe + độ đo + nới khung ok')
