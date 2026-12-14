@@ -34,7 +34,7 @@ Notebook được SINH từ `tao_notebook/*.py`. Sửa bộ sinh rồi chạy l�
 Ô đầu mỗi notebook tự làm việc này:
 
 ```python
-!git clone --depth 1 https://github.com/<tài-khoản>/bocuc.git /kaggle/working/bocuc_repo
+!git clone --depth 1 https://github.com/bach04py/camera-composition-optimize.git /kaggle/working/bocuc_repo
 !pip install -q -r /kaggle/working/bocuc_repo/requirements.txt
 import sys; sys.path.insert(0, '/kaggle/working/bocuc_repo')
 ```

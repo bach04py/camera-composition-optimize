@@ -11,7 +11,7 @@ GOC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # thư m�
 NOTEBOOKS = os.path.join(GOC, 'notebooks')
 
 # Địa chỉ repo: sửa MỘT chỗ này khi đổi tài khoản/fork, rồi chạy lại các bộ sinh.
-REPO_URL = os.environ.get('BOCUC_REPO_URL', 'https://github.com/TEN_TAI_KHOAN/bocuc.git')
+REPO_URL = os.environ.get('BOCUC_REPO_URL', 'https://github.com/bach04py/camera-composition-optimize.git')
 NHANH = 'main'
 
 
