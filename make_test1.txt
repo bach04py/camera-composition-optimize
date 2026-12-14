@@ -1,0 +1,98 @@
+"""Sinh notebook ngắn nhất: lấy thư viện từ GitHub về và dùng pipeline đề xuất trên một ảnh."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from chung import md, co, ghi, REPO_URL  # noqa: E402
+
+CELLS = [md(r'''
+# Dùng nhanh thư viện `bocuc`
+
+Lấy code từ GitHub, nạp 2 mô hình, đưa một ảnh qua pipeline đề xuất và xem kết quả.
+Bật **GPU** và **Internet** trước khi chạy. Đổi `ANH` ở ô 3 để thử ảnh của mình.
+'''), co(r'''
+# 1. Lấy code từ GitHub và cài thư viện phụ (lần sau chỉ cập nhật)
+import os, sys, subprocess
+REPO = '%s'
+DIR = os.environ.get('BOCUC_LIB') or '/kaggle/working/repo'      # BOCUC_LIB: chạy thử trên máy
+if not os.environ.get('BOCUC_LIB'):
+    if os.path.isdir(DIR):
+        subprocess.run(['git', '-C', DIR, 'pull', '-q'])
+    else:
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', REPO, DIR], check=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', f'{DIR}/requirements.txt'])
+sys.path.insert(0, DIR)
+
+import bocuc
+print('bocuc', bocuc.ma_phien_ban())
+''' % REPO_URL), co(r'''
+# 2. Nạp mô hình: U2Net tìm chủ thể, MoGe ước lượng độ sâu
+GIA = bool(os.environ.get('BOCUC_GIA'))          # chạy thử không GPU: dùng mô hình giả
+if not GIA:
+    sys.modules['triton'] = None                 # MoGe trên Kaggle cần tắt triton (như các lượt trước)
+    import torch.utils._triton as _tt
+    _tt.has_triton_package = lambda: False; _tt.has_triton = lambda: False
+
+import numpy as np, matplotlib.pyplot as plt
+from bocuc import cauhinh, saliency, dosau, gia
+from bocuc import timgoc as tg, danhgia as dg, giaitich as gt
+from bocuc.anh import load_rgb
+from bocuc.hinhhoc import anh_xem_truoc, huong_dan
+from bocuc.diem import centroid, at_side
+
+cauhinh.dat_lai()                                # tham số chuẩn của luận văn (bocuc/cauhinh.py)
+if GIA:
+    gia.dat_tat_ca()
+else:
+    saliency.nap_u2net('/kaggle/working/mo_hinh')
+    dosau.nap_moge()
+'''), co(r'''
+# 3. Ảnh vào: mặc định lấy 1 ảnh demo của Uchida; đổi thành đường dẫn ảnh của anh nếu muốn
+import urllib.request
+ANH = 'https://raw.githubusercontent.com/tai5863/3DViewOpt/main/data/input/443602.jpg'
+if ANH.startswith('http'):
+    urllib.request.urlretrieve(ANH, 'anh_vao.jpg'); ANH = 'anh_vao.jpg'
+rgb = load_rgb(ANH)
+plt.imshow(rgb); plt.axis('off'); plt.title(f'ảnh vào {rgb.shape[1]}×{rgb.shape[0]}'); plt.show()
+'''), co(r'''
+# 4. Dựng cảnh 3D: nới khung (TELEA) -> chủ thể (U2Net) -> độ sâu (MoGe) -> đám mây điểm
+canh = dg.dung_canh(rgb, np.zeros(rgb.shape[:2], np.float32))
+view = tg.View(canh)                              # view(x) = ảnh và các điểm ở góc x
+goc0 = view(np.zeros(4))                          # góc 0 = ảnh gốc
+print('điểm ở ảnh gốc:', {k: round(goc0[k], 3) for k in ['thirds', 'center', 'balance']})
+'''), co(r'''
+# 5. Tìm góc cho từng kiểu bố cục (rot: chủ thể ở giao điểm 1/3 · cen: ở giữa · bal: cân trái phải)
+DIEM = {'rot': 'thirds', 'cen': 'center', 'bal': 'balance'}
+KQ = {}
+for kieu, ten_diem in DIEM.items():
+    x = tg.de_xuat(view, kieu)                    # lưới + COBYLA, trong giới hạn lỗ / phần bịa / giữ chủ thể
+    c = view(x)
+    KQ[kieu] = (x, c)
+    print(f'{kieu}: {huong_dan(x):45s} {ten_diem} {goc0[ten_diem]:.2f} -> {c[ten_diem]:.2f}')
+'''), co(r'''
+# 6. Xem kết quả: ảnh xem trước ở góc tìm được (viền hồng = phần không có trong ảnh gốc, + vàng = trọng tâm chủ thể)
+def ve(a, c, tieu_de):
+    im, va = anh_xem_truoc(canh, c['src']); h, w = im.shape[:2]
+    tam, _ = centroid(at_side(c['Uv']))
+    a.imshow(im); a.contour(va, [0.5], colors='magenta', linewidths=1)
+    for k in (1, 2):
+        a.axvline(w * k / 3, color='w', lw=0.6); a.axhline(h * k / 3, color='w', lw=0.6)
+    a.plot(tam[0] * w, tam[1] * h, '+', color='yellow', ms=14, mew=2.5)
+    a.set_title(tieu_de, fontsize=9); a.axis('off')
+
+fig, ax = plt.subplots(1, 4, figsize=(18, 3.6))
+ve(ax[0], goc0, 'ảnh gốc')
+for a, (kieu, (x, c)) in zip(ax[1:], KQ.items()):
+    ve(a, c, f'{kieu} · {huong_dan(x)}\n{DIEM[kieu]} {goc0[DIEM[kieu]]:.2f} -> {c[DIEM[kieu]]:.2f}')
+plt.tight_layout(); plt.show()
+'''), co(r'''
+# 7. Câu hỏi của thầy: tính thẳng góc đưa chủ thể tới điểm đích (không tìm kiếm) — so với tìm kiếm
+for kieu in ['rot', 'cen']:
+    r = gt.giai_tich(tg.View(canh), kieu, lap=2, co_bien=True)   # công thức + sửa trọng tâm 2 lần + co về biên
+    c = view(r['x'])
+    print(f'{kieu}: trực tiếp {huong_dan(r["x"]):35s} {DIEM[kieu]} {c[DIEM[kieu]]:.2f} ({r["so_lan_cham"]} lần dựng ảnh)'
+          f'  |  tìm kiếm {KQ[kieu][1][DIEM[kieu]]:.2f}')
+''')]
+
+if __name__ == '__main__':
+    ghi(CELLS, 'dung_nhanh')
