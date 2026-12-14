@@ -62,13 +62,18 @@ goc0 = view(np.zeros(4))                          # góc 0 = ảnh gốc
 print('điểm ở ảnh gốc:', {k: round(goc0[k], 3) for k in ['thirds', 'center', 'balance']})
 '''), co(r'''
 # 5. Tìm góc cho từng kiểu bố cục (rot: chủ thể ở giao điểm 1/3 · cen: ở giữa · bal: cân trái phải)
+import time
 DIEM = {'rot': 'thirds', 'cen': 'center', 'bal': 'balance'}
-KQ = {}
+KQ, DEM = {}, {}
 for kieu, ten_diem in DIEM.items():
-    x = tg.de_xuat(view, kieu)                    # lưới + COBYLA, trong giới hạn lỗ / phần bịa / giữ chủ thể
+    v = tg.View(canh)                             # view riêng cho mỗi kiểu để đếm số lần dựng ảnh
+    t0 = time.time()
+    x = tg.de_xuat(v, kieu)                       # lưới + COBYLA, trong giới hạn lỗ / phần bịa / giữ chủ thể
+    DEM[kieu] = (len(v.cache), time.time() - t0)  # số góc đã dựng ảnh, số giây
     c = view(x)
     KQ[kieu] = (x, c)
-    print(f'{kieu}: {huong_dan(x):45s} {ten_diem} {goc0[ten_diem]:.2f} -> {c[ten_diem]:.2f}')
+    print(f'{kieu}: {huong_dan(x):45s} {ten_diem} {goc0[ten_diem]:.2f} -> {c[ten_diem]:.2f}'
+          f'   ({DEM[kieu][0]} lần dựng ảnh, {DEM[kieu][1]:.1f} s)')
 '''), co(r'''
 # 6. Xem kết quả: ảnh xem trước ở góc tìm được (viền hồng = phần không có trong ảnh gốc, + vàng = trọng tâm chủ thể)
 def ve(a, c, tieu_de):
@@ -87,11 +92,24 @@ for a, (kieu, (x, c)) in zip(ax[1:], KQ.items()):
 plt.tight_layout(); plt.show()
 '''), co(r'''
 # 7. Câu hỏi của thầy: tính thẳng góc đưa chủ thể tới điểm đích (không tìm kiếm) — so với tìm kiếm
+#    lệch = khoảng cách trọng tâm -> điểm đích, tính theo % cạnh khung (điểm 1.00 đã bão hoà nên cần số này)
+#    bịa = phần khung không có trong ảnh gốc (trần 25%)
+def lech(c, kieu):
+    if kieu == 'rot':
+        return 100 * c['d3']                      # tới giao điểm 1/3 gần nhất
+    tam, _ = centroid(at_side(c['Uv']))
+    return 100 * float(np.hypot(tam[0] - 0.5, tam[1] - 0.5))
+
+print(f'{"":4s} {"cách":10s} {"góc":34s} {"điểm":>5s} {"lệch":>6s} {"bịa":>5s} {"dựng":>5s} {"giây":>5s}')
 for kieu in ['rot', 'cen']:
     r = gt.giai_tich(tg.View(canh), kieu, lap=2, co_bien=True)   # công thức + sửa trọng tâm 2 lần + co về biên
-    c = view(r['x'])
-    print(f'{kieu}: trực tiếp {huong_dan(r["x"]):35s} {DIEM[kieu]} {c[DIEM[kieu]]:.2f} ({r["so_lan_cham"]} lần dựng ảnh)'
-          f'  |  tìm kiếm {KQ[kieu][1][DIEM[kieu]]:.2f}')
+    hang = [('trực tiếp', r['x'], view(r['x']), r['so_lan_cham'], r['giay']),
+            ('tìm kiếm', KQ[kieu][0], KQ[kieu][1], *DEM[kieu])]
+    for ten, x, c, n, giay in hang:
+        print(f'{kieu:4s} {ten:10s} {huong_dan(x):34s} {c[DIEM[kieu]]:5.2f} {lech(c, kieu):5.1f}% '
+              f'{100 * c["fake"]:4.0f}% {n:5d} {giay:5.1f}')
+    co = '' if r['he_so_co'] >= 1 else f' · công thức vượt ràng buộc, đã co góc còn {100 * r["he_so_co"]:.0f}%'
+    print(f'{"":15s}-> tính thẳng dựng ảnh ít hơn {DEM[kieu][0] / max(r["so_lan_cham"], 1):.0f} lần{co}')
 ''')]
 
 if __name__ == '__main__':
