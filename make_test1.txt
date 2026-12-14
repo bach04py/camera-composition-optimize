@@ -95,4 +95,4 @@ for kieu in ['rot', 'cen']:
 ''')]
 
 if __name__ == '__main__':
-    ghi(CELLS, 'dung_nhanh')
+    ghi(CELLS, 'test1')
